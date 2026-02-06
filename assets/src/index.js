@@ -26,14 +26,11 @@
   function initializeCalculator() {
     // Load HVAC config first
     GwinConfig.load(function() {
-      // Then load line set prices
+      // Then load ALL line set prices (single + multi-zone from one endpoint)
       GwinLineSets.loadPrices(function() {
-        // Then load multi-zone line sets
-        GwinLineSets.loadMultiZoneLineSets(function() {
-          // Finally initialize calculator instances
-          GwinCalculator.initAll();
-          console.log('GWIN Calculator initialized successfully');
-        });
+        // Finally initialize calculator instances
+        GwinCalculator.initAll();
+        console.log('GWIN Calculator initialized successfully');
       });
     });
   }

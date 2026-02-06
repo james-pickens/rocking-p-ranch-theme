@@ -1,20 +1,18 @@
 /**
  * GWIN Calculator - Line Sets Module
  * 
- * IMPORTANT: This module contains line set logic that needs revision.
- * The "free 15ft" logic was based on incorrect requirements - it applies 
- * to BUNDLED systems only, not individual units returned by the calculator.
+ * Loads all line set pricing (single-zone + multi-zone) from the single
+ * /api/line-set-pricing endpoint, which queries Shopify by exact Product ID.
  * 
- * TODO: Fix line set pricing logic:
- * - Single Zone: Should show FULL prices (not upgrade pricing from 15')
- * - Multi Zone: Should show FULL prices per line set per zone
- * - Bundles (future): 15' included free, others are upgrade pricing
+ * This avoids the fragile /api/multi-zone-linesets endpoint which broke
+ * when products were reordered in the Accessories Collection.
+ * 
+ * TODO (GWIN-001): Fix pricing to show full retail, not bundle upgrade pricing
  */
 
 var GwinLineSets = (function() {
   
   // Single Zone Line Sets
-  // TODO: These show "upgrade pricing" from 15' which is WRONG for non-bundled
   var SINGLE_ZONE_LINE_SETS = {
     "15": { length: 15, display: "15 ft", price: 0 },
     "25": { length: 25, display: "25 ft", price: 0 },
@@ -26,7 +24,7 @@ var GwinLineSets = (function() {
     "100": { length: 100, display: "100 ft", price: 0 }
   };
   
-  // Multi Zone Line Sets
+  // Multi Zone Line Sets (generic pricing for dropdown display)
   var MULTI_ZONE_LINE_SETS = {
     "15": { length: 15, display: "15 ft", price: 0 },
     "25": { length: 25, display: "25 ft", price: 0 },
@@ -44,7 +42,9 @@ var GwinLineSets = (function() {
   var pricesLoaded = false;
   
   /**
-   * Load line set prices from API
+   * Load ALL line set prices from the single /api/line-set-pricing endpoint.
+   * This endpoint queries Shopify by exact Product ID (not collection position)
+   * so it won't break when the store owner reorders collections.
    */
   function loadPrices(callback) {
     if (pricesLoaded) {
@@ -61,116 +61,86 @@ var GwinLineSets = (function() {
       })
       .then(function(data) {
         
-        // Parse single-zone data
-        if (data.singleZone && data.singleZone.variants) {
-          data.singleZone.variants.forEach(function(variant) {
-            var lengthMatch = variant.value.match(/^(\d+)\s+feet/i);
-            if (lengthMatch) {
-              var key = lengthMatch[1];
-              if (SINGLE_ZONE_LINE_SETS[key]) {
-                SINGLE_ZONE_LINE_SETS[key].display = variant.value;
-                SINGLE_ZONE_LINE_SETS[key].variantId = variant.variantId;
-                
-                var priceMatch = variant.value.match(/\$?\s*([0-9]+\.?[0-9]*)\s*$/);
-                if (priceMatch) {
-                  SINGLE_ZONE_LINE_SETS[key].price = parseFloat(priceMatch[1]);
-                }
+        // ---- Parse Single-Zone data ----
+        if (data.singleZone) {
+          Object.keys(SINGLE_ZONE_LINE_SETS).forEach(function(key) {
+            var value = data.singleZone[key];
+            if (value && typeof value === 'string') {
+              SINGLE_ZONE_LINE_SETS[key].display = value;
+              
+              // Extract price from display text (e.g. "25 feet - $103.50")
+              var priceMatch = value.match(/\$\s*([0-9]+\.?[0-9]*)/);
+              if (priceMatch) {
+                SINGLE_ZONE_LINE_SETS[key].price = parseFloat(priceMatch[1]);
               }
             }
           });
+          console.log('Single-zone line sets updated:', Object.keys(SINGLE_ZONE_LINE_SETS));
         }
         
-        // Parse multi-zone data
+        // ---- Parse Multi-Zone data ----
         if (data.multiZone) {
+          
+          // Parse byBtuRange format (from line-set-pricing.js endpoint)
           if (data.multiZone.byBtuRange) {
-            MULTI_ZONE_PRODUCTS = data.multiZone.byBtuRange;
-          } else {
-            // Fallback for old format
-            Object.keys(data.multiZone).forEach(function(key) {
-              if (MULTI_ZONE_LINE_SETS[key] && data.multiZone[key]) {
-                MULTI_ZONE_LINE_SETS[key].display = data.multiZone[key];
-                var priceMatch = data.multiZone[key].match(/\$?\s*([0-9]+\.?[0-9]*)\s*$/);
-                if (priceMatch) {
-                  MULTI_ZONE_LINE_SETS[key].price = parseFloat(priceMatch[1]);
-                }
+            MULTI_ZONE_PRODUCTS = {};
+            
+            var ranges = data.multiZone.byBtuRange;
+            Object.keys(ranges).forEach(function(rangeKey) {
+              var product = ranges[rangeKey];
+              if (!product) return;
+              
+              MULTI_ZONE_PRODUCTS[rangeKey] = {
+                productId: product.productId,
+                productTitle: product.productTitle || '',
+                diameter: product.diameter || '',
+                btuMin: product.btuMin || 0,
+                btuMax: product.btuMax || 0,
+                variants: {}
+              };
+              
+              // Process variants
+              if (product.variants) {
+                Object.keys(product.variants).forEach(function(lengthKey) {
+                  var v = product.variants[lengthKey];
+                  MULTI_ZONE_PRODUCTS[rangeKey].variants[lengthKey] = {
+                    variantId: v.variantId,
+                    displayText: v.displayText || (lengthKey + ' ft - $' + parseFloat(v.price).toFixed(2)),
+                    price: parseFloat(v.price) || 0
+                  };
+                });
               }
             });
+            
+            console.log('Multi-zone products loaded by BTU range:', Object.keys(MULTI_ZONE_PRODUCTS));
+          }
+          
+          // Also populate the generic MULTI_ZONE_LINE_SETS from the first product
+          // (used for dropdown display when BTU range isn't known yet)
+          if (data.multiZone.products) {
+            var firstProductId = Object.keys(data.multiZone.products)[0];
+            var firstProduct = data.multiZone.products[firstProductId];
+            
+            if (firstProduct && firstProduct.variants) {
+              Object.keys(firstProduct.variants).forEach(function(lengthKey) {
+                var v = firstProduct.variants[lengthKey];
+                if (MULTI_ZONE_LINE_SETS[lengthKey]) {
+                  MULTI_ZONE_LINE_SETS[lengthKey].display = v.displayText || (lengthKey + ' ft - $' + parseFloat(v.price).toFixed(2));
+                  MULTI_ZONE_LINE_SETS[lengthKey].price = parseFloat(v.price) || 0;
+                  MULTI_ZONE_LINE_SETS[lengthKey].variantId = v.variantId;
+                }
+              });
+            }
           }
         }
         
         pricesLoaded = true;
-        console.log('Line set prices loaded successfully');
+        console.log('Line set prices loaded from API successfully');
         if (callback) callback();
       })
       .catch(function(error) {
         console.error('Failed to load line set prices:', error);
         pricesLoaded = true;
-        if (callback) callback();
-      });
-  }
-  
-  /**
-   * Load multi-zone line sets from separate API endpoint
-   */
-  function loadMultiZoneLineSets(callback) {
-    fetch('https://gwin-product-api.vercel.app/api/multi-zone-linesets')
-      .then(function(response) {
-        if (!response.ok) throw new Error('HTTP ' + response.status);
-        return response.json();
-      })
-      .then(function(data) {
-        if (data.success && data.multiZone) {
-          // Populate dropdown options
-          if (data.multiZone.dropdownOptions) {
-            data.multiZone.dropdownOptions.forEach(function(opt) {
-              var lengthMatch = opt.title.match(/^(\d+)/);
-              if (lengthMatch) {
-                var key = lengthMatch[1];
-                if (MULTI_ZONE_LINE_SETS[key]) {
-                  MULTI_ZONE_LINE_SETS[key].display = opt.displayText;
-                  MULTI_ZONE_LINE_SETS[key].price = parseFloat(opt.price);
-                  MULTI_ZONE_LINE_SETS[key].variantId = opt.variantId;
-                }
-              }
-            });
-          }
-          
-          // Store products for BTU-based logic
-          if (data.multiZone.products) {
-            MULTI_ZONE_PRODUCTS = {};
-            data.multiZone.products.forEach(function(product) {
-              var key;
-              if (product.btuRange.indexOf('7k') >= 0) key = '7k-12k';
-              else if (product.btuRange.indexOf('18k') >= 0) key = '18k';
-              else if (product.btuRange.indexOf('24k') >= 0) key = '24k-36k';
-              
-              if (key) {
-                var diameterMatch = product.productTitle.match(/(\d+\/\d+\s*x\s*\d+\/\d+)/);
-                var variants = {};
-                
-                product.variants.forEach(function(v) {
-                  var len = v.title.match(/^(\d+)/);
-                  if (len) {
-                    variants[len[1]] = {
-                      variantId: v.variantId,
-                      displayText: v.title + ' - $' + parseFloat(v.price).toFixed(2)
-                    };
-                  }
-                });
-                
-                MULTI_ZONE_PRODUCTS[key] = {
-                  productId: product.productId,
-                  diameter: diameterMatch ? diameterMatch[1] : '',
-                  variants: variants
-                };
-              }
-            });
-          }
-        }
-        if (callback) callback();
-      })
-      .catch(function(error) {
-        console.error('Multi-zone line sets failed:', error);
         if (callback) callback();
       });
   }
@@ -195,7 +165,6 @@ var GwinLineSets = (function() {
    * Populate line set dropdown selects
    */
   function populateDropdowns(mode, roomsHost) {
-    var $$ = window.GwinHelpers ? window.GwinHelpers.$$ : function(r, s) { return r.querySelector(s); };
     var $$$ = window.GwinHelpers ? window.GwinHelpers.$$$ : function(r, s) { return Array.prototype.slice.call(r.querySelectorAll(s)); };
     
     var selects = $$$(roomsHost, '[data-input="lineSet"]');
@@ -261,7 +230,6 @@ var GwinLineSets = (function() {
   // Public API
   return {
     loadPrices: loadPrices,
-    loadMultiZoneLineSets: loadMultiZoneLineSets,
     getData: getData,
     getPrice: getPrice,
     populateDropdowns: populateDropdowns,
