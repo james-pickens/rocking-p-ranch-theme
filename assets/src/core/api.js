@@ -6,8 +6,8 @@
 var GwinAPI = (function() {
   
   // API URLs - can be overridden via window globals
-  var PRODUCT_API_URL = 'https://gwin-product-api.vercel.app/api/product-lookup';
-  var LINE_SET_API_URL = 'https://gwin-product-api.vercel.app/api/line-set-pricing';
+  var PRODUCT_API_URL = 'https://gwin-product-api-liart.vercel.app/api/product-lookup';
+  var LINE_SET_API_URL = 'https://gwin-product-api-liart.vercel.app/api/line-set-pricing';
   
   /**
    * Fetch product details by SKU

@@ -1,18 +1,27 @@
 /**
  * GWIN Calculator - Line Sets Module
  * 
- * Loads all line set pricing (single-zone + multi-zone) from the single
- * /api/line-set-pricing endpoint, which queries Shopify by exact Product ID.
+ * GWIN-001: Line Set Pricing Fix - Revised Approach
  * 
- * This avoids the fragile /api/multi-zone-linesets endpoint which broke
- * when products were reordered in the Accessories Collection.
+ * Uses universal product lookup API to fetch line sets by Product ID
+ * instead of hardcoded data or fragile collection-based queries.
  * 
- * TODO (GWIN-001): Fix pricing to show full retail, not bundle upgrade pricing
+ * Line Set Products (no SKUs, lookup by Product ID):
+ * - 7947392450622: 1/4 x 3/8 diameter (7k-12k BTU)
+ * - 7947415322686: 1/4 x 1/2 diameter (18k BTU)
+ * - 7947425284158: 1/4 x 5/8 diameter (24k-36k BTU)
  */
 
 var GwinLineSets = (function() {
   
-  // Single Zone Line Sets
+  // Line set product IDs
+  const LINE_SET_PRODUCT_IDS = {
+    'SMALL': '7947392450622',   // 1/4 x 3/8 - for 7k, 9k, 12k BTU
+    'MEDIUM': '7947415322686',  // 1/4 x 1/2 - for 18k BTU
+    'LARGE': '7947425284158'    // 1/4 x 5/8 - for 24k, 36k BTU
+  };
+  
+  // Single Zone Line Sets - populated from SMALL product (7k-12k range)
   var SINGLE_ZONE_LINE_SETS = {
     "15": { length: 15, display: "15 ft", price: 0 },
     "25": { length: 25, display: "25 ft", price: 0 },
@@ -24,7 +33,7 @@ var GwinLineSets = (function() {
     "100": { length: 100, display: "100 ft", price: 0 }
   };
   
-  // Multi Zone Line Sets (generic pricing for dropdown display)
+  // Multi Zone Line Sets (same structure for dropdown display)
   var MULTI_ZONE_LINE_SETS = {
     "15": { length: 15, display: "15 ft", price: 0 },
     "25": { length: 25, display: "25 ft", price: 0 },
@@ -36,15 +45,16 @@ var GwinLineSets = (function() {
     "100": { length: 100, display: "100 ft", price: 0 }
   };
   
-  // Multi-zone products by BTU range (populated from API)
+  // Multi-zone products indexed by BTU range
   var MULTI_ZONE_PRODUCTS = null;
   
   var pricesLoaded = false;
   
   /**
-   * Load ALL line set prices from the single /api/line-set-pricing endpoint.
-   * This endpoint queries Shopify by exact Product ID (not collection position)
-   * so it won't break when the store owner reorders collections.
+   * Load line set prices using batch product lookup API
+   * 
+   * GWIN-001: Uses product-lookup-batch API to fetch all 3 line set products
+   * in a single request by Product ID
    */
   function loadPrices(callback) {
     if (pricesLoaded) {
@@ -52,97 +62,117 @@ var GwinLineSets = (function() {
       return;
     }
     
-    var apiUrl = window.LINE_SET_PRICING_API_URL || 'https://gwin-product-api.vercel.app/api/line-set-pricing';
+    // Use batch lookup to get all 3 products at once
+    var productIds = Object.values(LINE_SET_PRODUCT_IDS).join(',');
+    var apiUrl = window.PRODUCT_API_URL || 'https://gwin-product-api-liart.vercel.app';
+    var endpoint = `${apiUrl}/api/product-lookup-batch?productIds=${productIds}`;
     
-    fetch(apiUrl)
+    fetch(endpoint)
       .then(function(response) {
         if (!response.ok) throw new Error('HTTP ' + response.status);
         return response.json();
       })
       .then(function(data) {
         
-        // ---- Parse Single-Zone data ----
-        if (data.singleZone) {
-          Object.keys(SINGLE_ZONE_LINE_SETS).forEach(function(key) {
-            var value = data.singleZone[key];
-            if (value && typeof value === 'string') {
-              SINGLE_ZONE_LINE_SETS[key].display = value;
-              
-              // Extract price from display text (e.g. "25 feet - $103.50")
-              var priceMatch = value.match(/\$\s*([0-9]+\.?[0-9]*)/);
-              if (priceMatch) {
-                SINGLE_ZONE_LINE_SETS[key].price = parseFloat(priceMatch[1]);
-              }
+        if (!data.success || !data.products) {
+          throw new Error('Invalid API response');
+        }
+        
+        // Map products by their requested ID for easy lookup
+        var productMap = {};
+        data.products.forEach(function(product) {
+          productMap[product.requestedId] = product;
+        });
+        
+        // ---- Populate Single-Zone from SMALL product (7k-12k) ----
+        var smallProduct = productMap[LINE_SET_PRODUCT_IDS.SMALL];
+        
+        if (smallProduct && smallProduct.variants) {
+          smallProduct.variants.forEach(function(variant) {
+            if (variant.lengthFeet && SINGLE_ZONE_LINE_SETS[variant.lengthFeet]) {
+              var key = variant.lengthFeet.toString();
+              SINGLE_ZONE_LINE_SETS[key].display = variant.displayText;
+              SINGLE_ZONE_LINE_SETS[key].price = variant.price;
+              SINGLE_ZONE_LINE_SETS[key].variantId = variant.variantId;
             }
           });
-          console.log('Single-zone line sets updated:', Object.keys(SINGLE_ZONE_LINE_SETS));
+          console.log('âœ“ GWIN-001: Single-zone line sets loaded from product ' + LINE_SET_PRODUCT_IDS.SMALL);
+        } else {
+          console.warn('âš  GWIN-001: Could not load small line set product');
         }
         
-        // ---- Parse Multi-Zone data ----
-        if (data.multiZone) {
-          
-          // Parse byBtuRange format (from line-set-pricing.js endpoint)
-          if (data.multiZone.byBtuRange) {
-            MULTI_ZONE_PRODUCTS = {};
-            
-            var ranges = data.multiZone.byBtuRange;
-            Object.keys(ranges).forEach(function(rangeKey) {
-              var product = ranges[rangeKey];
-              if (!product) return;
-              
-              MULTI_ZONE_PRODUCTS[rangeKey] = {
-                productId: product.productId,
-                productTitle: product.productTitle || '',
-                diameter: product.diameter || '',
-                btuMin: product.btuMin || 0,
-                btuMax: product.btuMax || 0,
-                variants: {}
-              };
-              
-              // Process variants
-              if (product.variants) {
-                Object.keys(product.variants).forEach(function(lengthKey) {
-                  var v = product.variants[lengthKey];
-                  MULTI_ZONE_PRODUCTS[rangeKey].variants[lengthKey] = {
-                    variantId: v.variantId,
-                    displayText: v.displayText || (lengthKey + ' ft - $' + parseFloat(v.price).toFixed(2)),
-                    price: parseFloat(v.price) || 0
-                  };
-                });
-              }
-            });
-            
-            console.log('Multi-zone products loaded by BTU range:', Object.keys(MULTI_ZONE_PRODUCTS));
-          }
-          
-          // Also populate the generic MULTI_ZONE_LINE_SETS from the first product
-          // (used for dropdown display when BTU range isn't known yet)
-          if (data.multiZone.products) {
-            var firstProductId = Object.keys(data.multiZone.products)[0];
-            var firstProduct = data.multiZone.products[firstProductId];
-            
-            if (firstProduct && firstProduct.variants) {
-              Object.keys(firstProduct.variants).forEach(function(lengthKey) {
-                var v = firstProduct.variants[lengthKey];
-                if (MULTI_ZONE_LINE_SETS[lengthKey]) {
-                  MULTI_ZONE_LINE_SETS[lengthKey].display = v.displayText || (lengthKey + ' ft - $' + parseFloat(v.price).toFixed(2));
-                  MULTI_ZONE_LINE_SETS[lengthKey].price = parseFloat(v.price) || 0;
-                  MULTI_ZONE_LINE_SETS[lengthKey].variantId = v.variantId;
-                }
-              });
+        // ---- Populate Multi-Zone products by BTU range ----
+        MULTI_ZONE_PRODUCTS = {
+          '7k-12k': createLineSetData(smallProduct, 7000, 12000),
+          '18k': createLineSetData(productMap[LINE_SET_PRODUCT_IDS.MEDIUM], 13000, 18000),
+          '24k-36k': createLineSetData(productMap[LINE_SET_PRODUCT_IDS.LARGE], 19000, 36000)
+        };
+        
+        // Also populate generic MULTI_ZONE_LINE_SETS from SMALL product
+        if (smallProduct && smallProduct.variants) {
+          smallProduct.variants.forEach(function(variant) {
+            if (variant.lengthFeet && MULTI_ZONE_LINE_SETS[variant.lengthFeet]) {
+              var key = variant.lengthFeet.toString();
+              MULTI_ZONE_LINE_SETS[key].display = variant.displayText;
+              MULTI_ZONE_LINE_SETS[key].price = variant.price;
+              MULTI_ZONE_LINE_SETS[key].variantId = variant.variantId;
             }
-          }
+          });
         }
+        
+        console.log('âœ“ Multi-zone line sets loaded:', Object.keys(MULTI_ZONE_PRODUCTS));
         
         pricesLoaded = true;
-        console.log('Line set prices loaded from API successfully');
+        console.log('âœ“ Line set prices loaded successfully');
         if (callback) callback();
       })
       .catch(function(error) {
-        console.error('Failed to load line set prices:', error);
+        console.error('âœ— Failed to load line set prices:', error);
+        console.warn('âš  Using fallback prices (all $0.00)');
         pricesLoaded = true;
         if (callback) callback();
       });
+  }
+  
+  /**
+   * Create line set data structure from product API response
+   */
+  function createLineSetData(product, btuMin, btuMax) {
+    if (!product || !product.variants) {
+      return {
+        productId: null,
+        productTitle: '',
+        diameter: '',
+        btuMin: btuMin,
+        btuMax: btuMax,
+        variants: {}
+      };
+    }
+    
+    var variants = {};
+    product.variants.forEach(function(variant) {
+      if (variant.lengthFeet) {
+        var key = variant.lengthFeet.toString();
+        variants[key] = {
+          variantId: variant.variantId,
+          displayText: variant.displayText,
+          price: variant.price
+        };
+      }
+    });
+    
+    // Extract diameter from title (e.g., "1/4 x 3/8 GWIN Line Set...")
+    var diameterMatch = product.title.match(/(\d+\/\d+\s*x\s*\d+\/\d+)/);
+    var diameter = diameterMatch ? diameterMatch[1] : '';
+    
+    return {
+      productId: product.productId,
+      productTitle: product.title,
+      diameter: diameter,
+      btuMin: btuMin,
+      btuMax: btuMax,
+      variants: variants
+    };
   }
   
   /**
@@ -165,7 +195,9 @@ var GwinLineSets = (function() {
    * Populate line set dropdown selects
    */
   function populateDropdowns(mode, roomsHost) {
-    var $$$ = window.GwinHelpers ? window.GwinHelpers.$$$ : function(r, s) { return Array.prototype.slice.call(r.querySelectorAll(s)); };
+    var $$$ = window.GwinHelpers ? window.GwinHelpers.$$$ : function(r, s) { 
+      return Array.prototype.slice.call(r.querySelectorAll(s)); 
+    };
     
     var selects = $$$(roomsHost, '[data-input="lineSet"]');
     
@@ -173,34 +205,21 @@ var GwinLineSets = (function() {
       var currentValue = select.value;
       select.innerHTML = '';
       
-      if (mode === 'Single') {
-        Object.keys(SINGLE_ZONE_LINE_SETS).forEach(function(key) {
-          var lineSet = SINGLE_ZONE_LINE_SETS[key];
-          var opt = document.createElement('option');
-          opt.value = key;
-          opt.textContent = lineSet.display;
-          select.appendChild(opt);
-        });
-        
-        if (currentValue && SINGLE_ZONE_LINE_SETS[currentValue]) {
-          select.value = currentValue;
-        } else {
-          select.value = '15';
-        }
+      var lineSets = getData(mode);
+      
+      Object.keys(lineSets).forEach(function(key) {
+        var lineSet = lineSets[key];
+        var opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = lineSet.display;
+        select.appendChild(opt);
+      });
+      
+      // Restore previous selection or default to 15ft
+      if (currentValue && lineSets[currentValue]) {
+        select.value = currentValue;
       } else {
-        Object.keys(MULTI_ZONE_LINE_SETS).forEach(function(key) {
-          var lineSet = MULTI_ZONE_LINE_SETS[key];
-          var opt = document.createElement('option');
-          opt.value = key;
-          opt.textContent = lineSet.display;
-          select.appendChild(opt);
-        });
-        
-        if (currentValue && MULTI_ZONE_LINE_SETS[currentValue]) {
-          select.value = currentValue;
-        } else {
-          select.value = '15';
-        }
+        select.value = '15';
       }
     });
   }
@@ -227,6 +246,17 @@ var GwinLineSets = (function() {
     return MULTI_ZONE_PRODUCTS;
   }
   
+  /**
+   * Get the appropriate line set product for a given BTU
+   */
+  function getLineSetForBTU(btu) {
+    if (!MULTI_ZONE_PRODUCTS) return null;
+    
+    if (btu <= 12000) return MULTI_ZONE_PRODUCTS['7k-12k'];
+    if (btu <= 18000) return MULTI_ZONE_PRODUCTS['18k'];
+    return MULTI_ZONE_PRODUCTS['24k-36k'];
+  }
+  
   // Public API
   return {
     loadPrices: loadPrices,
@@ -234,7 +264,8 @@ var GwinLineSets = (function() {
     getPrice: getPrice,
     populateDropdowns: populateDropdowns,
     getLineSetInfo: getLineSetInfo,
-    getMultiZoneProducts: getMultiZoneProducts
+    getMultiZoneProducts: getMultiZoneProducts,
+    getLineSetForBTU: getLineSetForBTU
   };
   
 })();

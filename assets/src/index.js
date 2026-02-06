@@ -20,13 +20,16 @@
 (function() {
   'use strict';
   
+  // Set the Product API URL (Vercel serverless functions)
+  // window.PRODUCT_API_URL = 'https://gwin-product-api-liart.vercel.app';
+  
   /**
    * Initialize calculator when all dependencies are loaded
    */
   function initializeCalculator() {
     // Load HVAC config first
     GwinConfig.load(function() {
-      // Then load ALL line set prices (single + multi-zone from one endpoint)
+      // Then load line set prices (includes multi-zone)
       GwinLineSets.loadPrices(function() {
         // Finally initialize calculator instances
         GwinCalculator.initAll();
